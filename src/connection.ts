@@ -36,6 +36,10 @@ const HEARTBEAT_MS = 20_000;
 // above HEARTBEAT_MS so a couple of missed cycles don't nuke a healthy
 // link, but low enough to recover from a wedged half-open socket.
 const DEAD_AFTER_MS = 60_000;
+// Maximum duration for a connection handshake (CONNECTING -> OPEN) before
+// assuming the remote port/route is hung (e.g. sleep/wake or NAT timeout)
+// and forcing a clean socket termination.
+const CONNECT_TIMEOUT_MS = 15_000;
 
 export class BridgeConnection {
   private ws: WebSocket | null = null;
@@ -55,6 +59,11 @@ export class BridgeConnection {
   // Only log the 'registered device' line on the FIRST ack of a
   // connection; heartbeat re-registers ack every ~20s and would spam it.
   private announcedRegistration = false;
+  private connectStartedAt = 0;
+  private lastDisconnectAt = 0;
+  private connectTimeout: ReturnType<typeof setTimeout> | null = null;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private static WATCHDOG_INTERVAL_MS = 10_000;
 
   constructor(private readonly opts: BridgeOptions) {
     this.log = opts.log ?? ((m) => console.log(m));
@@ -63,11 +72,14 @@ export class BridgeConnection {
 
   start(): void {
     this.closed = false;
+    this.startWatchdog();
     this.connect();
   }
 
   stop(): void {
     this.closed = true;
+    this.stopWatchdog();
+    this.clearConnectTimeout();
     this.stopHeartbeat();
     try {
       this.ws?.send(JSON.stringify({ type: MSG.unregister }));
@@ -107,6 +119,85 @@ export class BridgeConnection {
   // A `registered` reply (or any inbound frame) bumps lastActivityAt;
   // if the link goes fully silent past DEAD_AFTER_MS while idle we
   // terminate it to force a clean reconnect.
+
+  private clearConnectTimeout(): void {
+    if (this.connectTimeout) {
+      clearTimeout(this.connectTimeout);
+      this.connectTimeout = null;
+    }
+  }
+
+  private startWatchdog(): void {
+    this.stopWatchdog();
+    this.watchdogTimer = setInterval(() => {
+      if (this.closed) return;
+      const now = Date.now();
+
+      // 1. Socket is connecting but hung past CONNECT_TIMEOUT_MS
+      if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+        const connectingFor = now - this.connectStartedAt;
+        if (connectingFor >= CONNECT_TIMEOUT_MS) {
+          this.log(
+            `watchdog: connection handshake hung for ${Math.round(connectingFor / 1000)}s; terminating socket to force retry`,
+          );
+          this.clearConnectTimeout();
+          try {
+            this.ws.terminate();
+          } catch {
+            /* ignore */
+          }
+        }
+        return;
+      }
+
+      // 2. Socket is stuck in CLOSING state > 10s
+      if (this.ws && this.ws.readyState === WebSocket.CLOSING) {
+        this.log(`watchdog: socket stuck in CLOSING; terminating socket`);
+        try {
+          this.ws.terminate();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+
+      // 3. Socket is closed or missing, but disconnected for > 25s without reconnecting
+      if (!this.ws || this.ws.readyState === WebSocket.CLOSED) {
+        const disconnectedFor = now - this.lastDisconnectAt;
+        if (this.lastDisconnectAt > 0 && disconnectedFor >= RECONNECT_MAX_MS * 2.5 && !this.isBusy()) {
+          this.log(
+            `watchdog: disconnected for ${Math.round(disconnectedFor / 1000)}s with no active socket; forcing reconnect`,
+          );
+          this.lastDisconnectAt = now;
+          this.connect();
+        }
+        return;
+      }
+
+      // 4. Socket is OPEN, check half-open silence
+      if (this.ws.readyState === WebSocket.OPEN) {
+        const silentFor = now - this.lastActivityAt;
+        if (silentFor >= DEAD_AFTER_MS && !this.isBusy()) {
+          this.log(
+            `watchdog: no response for ${Math.round(silentFor / 1000)}s - assuming dead link, forcing reconnect`,
+          );
+          try {
+            this.ws.terminate();
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }, BridgeConnection.WATCHDOG_INTERVAL_MS);
+    this.watchdogTimer.unref?.();
+  }
+
+  private stopWatchdog(): void {
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
 
   private sendRegister(ws: WebSocket): void {
     const reg: RegisterMsg = {
@@ -166,12 +257,30 @@ export class BridgeConnection {
   }
 
   private connect(): void {
+    this.connectStartedAt = Date.now();
+    this.clearConnectTimeout();
+
     const headers: Record<string, string> = {};
     if (this.opts.token) headers.Authorization = `Bearer ${this.opts.token}`;
     const ws = new WebSocket(this.opts.server, { headers });
     this.ws = ws;
 
+    this.connectTimeout = setTimeout(() => {
+      if (this.ws === ws && ws.readyState === WebSocket.CONNECTING) {
+        this.log(
+          `connection handshake to ${this.opts.server} timed out (${CONNECT_TIMEOUT_MS / 1000}s); terminating to force retry`,
+        );
+        try {
+          ws.terminate();
+        } catch {
+          /* ignore */
+        }
+      }
+    }, CONNECT_TIMEOUT_MS);
+    this.connectTimeout.unref?.();
+
     ws.on("open", () => {
+      this.clearConnectTimeout();
       this.attempt = 0;
       this.lastActivityAt = Date.now();
       this.log(
@@ -215,6 +324,8 @@ export class BridgeConnection {
     });
 
     ws.on("close", (code, reason) => {
+      this.clearConnectTimeout();
+      this.lastDisconnectAt = Date.now();
       this.stopHeartbeat();
       this.ws = null;
       // Re-announce the 'registered device' line on the next reconnect.
@@ -264,6 +375,7 @@ export class BridgeConnection {
     });
 
     ws.on("error", (err) => {
+      this.clearConnectTimeout();
       const e = err as NodeJS.ErrnoException & { message?: string };
       const detail =
         [e.code, e.message].filter(Boolean).join(" ") ||
