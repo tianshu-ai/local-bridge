@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.18.1](https://github.com/tianshu-ai/local-bridge/compare/v0.18.0...v0.18.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **connection:** add handshake timeout and persistent state watchdog to prevent zombie sockets ([7967948](https://github.com/tianshu-ai/local-bridge/commit/796794811d7b418c418845a18701e18a5002a396))
+* **connection:** add handshake timeout and persistent state watchdog to prevent zombie sockets after sleep/restart ([cb26aa6](https://github.com/tianshu-ai/local-bridge/commit/cb26aa6f90c8512c08d3ac7b9770c739be6c1500))
+
 ## [0.18.0](https://github.com/tianshu-ai/local-bridge/compare/v0.17.0...v0.18.0) (2026-11-03)
 
 
