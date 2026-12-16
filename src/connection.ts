@@ -342,9 +342,10 @@ export class BridgeConnection {
           `rejected: another bridge client from this device is already connected. ` +
           `Will retry in 60s in case the other client disconnects.`,
         );
-        setTimeout(() => {
+        const t = setTimeout(() => {
           if (!this.closed) this.connect();
         }, 60_000);
+        t.unref?.();
         return;
       }
       // 4002 = user explicitly kicked this connection from the UI.
@@ -369,9 +370,10 @@ export class BridgeConnection {
           ? `disconnected (${why}); reconnecting now`
           : `disconnected (${why}); reconnecting in ${Math.round(delay / 1000)}s`,
       );
-      setTimeout(() => {
+      const t = setTimeout(() => {
         if (!this.closed) this.connect();
       }, delay);
+      t.unref?.();
     });
 
     ws.on("error", (err) => {
