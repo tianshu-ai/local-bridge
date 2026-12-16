@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.2](https://github.com/tianshu-ai/local-bridge/compare/v0.18.1...v0.18.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **connection:** unref reconnect timers so the process can actually exit ([e8af800](https://github.com/tianshu-ai/local-bridge/commit/e8af800c9074c88224337a726420dcdbdfaedd98))
+
 ## [0.18.1](https://github.com/tianshu-ai/local-bridge/compare/v0.18.0...v0.18.1) (2026-12-15)
 
 
